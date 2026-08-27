@@ -33,11 +33,6 @@ If set to nil, will infer from supported modes."
   :type 'integer
   :group 'stillness)
 
-(defcustom stillness-mode-minibuffer-point-offset 3
-  "The number of lines above the minibuffer the point should be."
-  :type 'integer
-  :group 'stillness)
-
 (defun stillness-mode--minibuffer-height ()
   "Return the expected minibuffer height."
   (or stillness-mode-minibuffer-height
@@ -45,8 +40,8 @@ If set to nil, will infer from supported modes."
     (and (bound-and-true-p ivy-mode) (symbol-value 'ivy-height))
     10))
 
-(defun stillness-mode--adjust-point (window minibuffer-count minibuffer-offset)
-  "Return point's overlap with MINIBUFFER-COUNT screen lines in WINDOW."
+(defun stillness-mode--adjust-point (window minibuffer-count)
+  "Handle point movement in WINDOW based on MINIBUFFER-COUNT, return any needed restorations."
   (let* ((point-height (count-screen-lines (window-start window) (point) nil window))
           (distance-from-bottom (- (window-body-height window) point-height))
           (overlap (- minibuffer-count distance-from-bottom))
@@ -62,15 +57,14 @@ If set to nil, will infer from supported modes."
                            (with-current-buffer buffer
                              (unless (eq 'copy kind)
                                (funcall (intern (format "ghostel-%s-mode" kind)))))))))))
-
     (when moving?
       (deactivate-mark)
-      (vertical-motion (- (+ (+ 2 overlap) minibuffer-offset)) window)
+      (vertical-motion (- (+ 3 overlap)) window)
       restore)))
 
 (defun stillness-mode--handle-point (read-fn &rest args)
   "Move the point and windows for a still READ-FN invocation with ARGS."
-  (let ((minibuffer-count (stillness-mode--minibuffer-height)) (minibuffer-offset stillness-mode-minibuffer-point-offset)
+  (let ((minibuffer-count (stillness-mode--minibuffer-height))
          (scroll-margin 0)
          (original-buffer (current-buffer))
          (state-restorations '()))
@@ -90,24 +84,22 @@ If set to nil, will infer from supported modes."
           (ignore-errors
             (setq state-restorations
               (--keep (with-selected-window it
-                        (stillness-mode--adjust-point it minibuffer-count minibuffer-offset))
+                        (stillness-mode--adjust-point it minibuffer-count))
                 (--remove (window-in-direction 'below it) (window-list)))))
 
           ;; tell windows to preserve themselves if they have a southern neighbor
           (-let* ((windows (--filter (window-in-direction 'below it) (window-list)))
                    (_ (--each windows (window-preserve-size it nil t)))
-                   (did-quit nil)
+                   (quit? nil)
                    (result (with-current-buffer original-buffer
                              (condition-case err
                                (apply read-fn args)
-                               (quit ;; please hold.
-                                 (setq did-quit t))))))
+                               (quit (setq quit? t))))))
             ;; and then release those preservations
             (--each windows (window-preserve-size it nil nil))
             (mapc 'funcall state-restorations)
-            (if did-quit
-              (signal 'quit nil)
-              result)))))))
+            (and quit? (signal 'quit nil))
+            result))))))
 
 ;;;###autoload
 (define-minor-mode stillness-mode
@@ -119,6 +111,7 @@ If set to nil, will infer from supported modes."
                       read-command read-variable read-buffer
                       read-coding-system read-non-nil-coding-system)))
     (if stillness-mode
+      ;; don't convert these to --each, ##autoload is a thing
       (mapc (lambda (f) (advice-add f :around #'stillness-mode--handle-point '(depth 90))) functions)
       (mapc (lambda (f) (advice-remove f #'stillness-mode--handle-point)) functions))))
 
